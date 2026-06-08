@@ -1,0 +1,793 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1, user-scalable=no" />
+<title>Vector Snake</title>
+<style>
+  html, body {
+    margin: 0;
+    padding: 0;
+    height: 100%;
+    background: #0e1014;
+    color: #e6e6e6;
+    font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    justify-content: center;
+  }
+  h1 { margin: 8px 0; font-weight: 600; letter-spacing: 0.5px; }
+  #hud {
+    display: flex;
+    gap: 24px;
+    margin-bottom: 8px;
+    font-size: 14px;
+    opacity: 0.85;
+  }
+  #hud b { color: #ffd866; }
+  canvas {
+    background: #15181f;
+    border-radius: 12px;
+    box-shadow: 0 10px 40px rgba(0,0,0,0.5);
+    max-width: 95vw;
+    max-height: 70vh;
+    height: auto;
+    touch-action: none;       /* prevent scroll/zoom while swiping the board */
+    -webkit-tap-highlight-color: transparent;
+  }
+  #legend {
+    margin-top: 12px;
+    display: flex;
+    gap: 18px;
+    font-size: 13px;
+    opacity: 0.8;
+  }
+  .swatch { display: inline-block; width: 14px; height: 14px; vertical-align: middle; margin-right: 6px; border-radius: 50%; }
+  #colors {
+    margin-top: 14px;
+    display: flex;
+    align-items: center;
+    gap: 10px;
+    font-size: 13px;
+    opacity: 0.9;
+  }
+  #colors button {
+    width: 24px;
+    height: 24px;
+    border-radius: 50%;
+    border: 2px solid transparent;
+    cursor: pointer;
+    padding: 0;
+    transition: transform 0.1s ease, border-color 0.15s ease;
+  }
+  #colors button:hover { transform: scale(1.1); }
+  #colors button.active { border-color: #fff; box-shadow: 0 0 0 2px rgba(255,255,255,0.15); }
+  #pause {
+    margin-bottom: 10px;
+    padding: 7px 22px;
+    border-radius: 999px;
+    border: 1px solid rgba(255,255,255,0.2);
+    background: rgba(255,255,255,0.06);
+    color: #e6e6e6;
+    font-size: 14px;
+    font-family: inherit;
+    cursor: pointer;
+    -webkit-tap-highlight-color: transparent;
+  }
+  #pause:hover { background: rgba(255,255,255,0.12); }
+  #pause:active { transform: scale(0.97); }
+  #hint { margin-top: 6px; font-size: 12px; opacity: 0.55; }
+</style>
+</head>
+<body>
+  <h1>Vector Snake</h1>
+  <div id="hud">
+    <div>Score: <b id="score">0</b></div>
+    <div>Length: <b id="length">3</b></div>
+    <div>Best: <b id="best">0</b></div>
+  </div>
+  <button id="pause" type="button">Pause</button>
+  <canvas id="game" width="600" height="600"></canvas>
+  <div id="legend">
+    <span><span class="swatch" style="background:#d94b2b"></span>Ant +1 (common)</span>
+    <span><span class="swatch" style="background:#ff8a1f"></span>Beetle +2</span>
+    <span><span class="swatch" style="background:#fff3a0"></span>Firefly +3 (rare)</span>
+  </div>
+  <div id="colors">
+    <span>Snake colour:</span>
+    <span id="color-buttons"></span>
+  </div>
+  <div id="hint">Arrow keys or swipe to turn (90° only). Wraps around edges. Hits itself → restart.</div>
+
+<script>
+(() => {
+  const canvas = document.getElementById('game');
+  const ctx = canvas.getContext('2d');
+
+  const COLS = 24;
+  const ROWS = 24;
+  const CELL = canvas.width / COLS;
+
+  const TICK_MS = 220;
+
+  const scoreEl = document.getElementById('score');
+  const lengthEl = document.getElementById('length');
+  const bestEl = document.getElementById('best');
+
+  let best = 0;
+  try { best = parseInt(localStorage.getItem('vector-snake-best') || '0', 10) || 0; } catch (e) {}
+  bestEl.textContent = best;
+
+  // Snake colour palette (primary colours). `body` is the outer stroke, `light` is the inner highlight.
+  const SNAKE_COLORS = [
+    { name: 'Green',  body: '#2bd4a4', light: '#7ef0c8' },
+    { name: 'Red',    body: '#e63946', light: '#ff8a96' },
+    { name: 'Blue',   body: '#3a86ff', light: '#8ab8ff' },
+    { name: 'Yellow', body: '#ffd23f', light: '#ffe88a' },
+    { name: 'Orange', body: '#ff7b1a', light: '#ffb37a' },
+    { name: 'Purple', body: '#8338ec', light: '#bf8aff' },
+  ];
+  let snakeColor = SNAKE_COLORS[0];
+  try {
+    const saved = localStorage.getItem('vector-snake-color');
+    const found = SNAKE_COLORS.find(c => c.name === saved);
+    if (found) snakeColor = found;
+  } catch (e) {}
+
+  // Build colour picker buttons.
+  const colorButtonsEl = document.getElementById('color-buttons');
+  SNAKE_COLORS.forEach(c => {
+    const btn = document.createElement('button');
+    btn.style.background = c.body;
+    btn.title = c.name;
+    btn.dataset.name = c.name;
+    if (c.name === snakeColor.name) btn.classList.add('active');
+    btn.addEventListener('click', () => {
+      snakeColor = c;
+      try { localStorage.setItem('vector-snake-color', c.name); } catch (e) {}
+      colorButtonsEl.querySelectorAll('button').forEach(b => b.classList.toggle('active', b.dataset.name === c.name));
+      canvas.focus();
+    });
+    colorButtonsEl.appendChild(btn);
+  });
+
+  // Soft, soothing gulp synthesized with Web Audio.
+  // Bigger insects → deeper, slightly longer gulp.
+  let audioCtx = null;
+  let audioUnlocked = false;
+  function ensureAudio() {
+    if (audioCtx) return audioCtx;
+    try {
+      const AC = window.AudioContext || window.webkitAudioContext;
+      if (!AC) return null;
+      audioCtx = new AC();
+    } catch (e) { audioCtx = null; }
+    return audioCtx;
+  }
+  // Must be called from a real user gesture handler for iOS Safari to enable audio.
+  function unlockAudio() {
+    if (audioUnlocked) return;
+    const ac = ensureAudio();
+    if (!ac) return;
+    if (ac.state === 'suspended') ac.resume().catch(() => {});
+    // Play a one-sample silent buffer — older iOS needs this to fully unlock.
+    try {
+      const buf = ac.createBuffer(1, 1, 22050);
+      const src = ac.createBufferSource();
+      src.buffer = buf;
+      src.connect(ac.destination);
+      src.start(0);
+    } catch (e) {}
+    audioUnlocked = true;
+  }
+  function playGulp(growth) {
+    const ac = ensureAudio();
+    if (!ac) return;
+    if (ac.state === 'suspended') { try { ac.resume(); } catch (e) {} }
+    const now = ac.currentTime;
+
+    // Pitch sweep: starts mid, slides down — that's what reads as a "gulp".
+    const startHz = 520 - (growth - 1) * 90;   // 520 / 430 / 340
+    const endHz   = 110 - (growth - 1) * 20;   // 110 /  90 /  70
+    const dur     = 0.18 + (growth - 1) * 0.05;
+
+    const osc = ac.createOscillator();
+    osc.type = 'sine';
+    osc.frequency.setValueAtTime(startHz, now);
+    osc.frequency.exponentialRampToValueAtTime(endHz, now + dur);
+
+    // Soft low-pass to keep it round, not harsh.
+    const lp = ac.createBiquadFilter();
+    lp.type = 'lowpass';
+    lp.frequency.setValueAtTime(2400, now);
+    lp.Q.value = 0.8;
+
+    // ADSR — quick attack, smooth decay. Higher peak so it's audible on phone speakers.
+    const gain = ac.createGain();
+    gain.gain.setValueAtTime(0.0001, now);
+    gain.gain.exponentialRampToValueAtTime(0.75, now + 0.015);
+    gain.gain.exponentialRampToValueAtTime(0.0001, now + dur + 0.05);
+
+    osc.connect(lp).connect(gain).connect(ac.destination);
+    osc.start(now);
+    osc.stop(now + dur + 0.08);
+  }
+
+  // Game state
+  let snake, dir, nextDir, insect, score, growthLeft, lastTick, alive, flashUntil, traveling, paused;
+  const pauseBtn = document.getElementById('pause');
+
+  function togglePause() {
+    if (!alive) return;
+    paused = !paused;
+    pauseBtn.textContent = paused ? 'Resume' : 'Pause';
+    if (!paused) lastTick = performance.now(); // avoid a burst of catch-up ticks
+  }
+  pauseBtn.addEventListener('click', () => {
+    unlockAudio();
+    togglePause();
+  });
+
+  function reset() {
+    const cx = Math.floor(COLS / 2);
+    const cy = Math.floor(ROWS / 2);
+    snake = [
+      { x: cx,     y: cy },
+      { x: cx - 1, y: cy },
+      { x: cx - 2, y: cy },
+    ];
+    dir = { x: 1, y: 0 };
+    nextDir = { x: 1, y: 0 };
+    score = 0;
+    growthLeft = 0;
+    alive = true;
+    flashUntil = 0;
+    traveling = [];
+    paused = false;
+    pauseBtn.textContent = 'Pause';
+    spawnInsect();
+    updateHud();
+  }
+
+  function updateHud() {
+    scoreEl.textContent = score;
+    lengthEl.textContent = snake.length;
+    if (score > best) {
+      best = score;
+      try { localStorage.setItem('vector-snake-best', String(best)); } catch (e) {}
+      bestEl.textContent = best;
+    }
+  }
+
+  // Insects: type 1 common, type 2 medium, type 3 rare.
+  // Weighted probability — adjust here to change rarity.
+  const INSECTS = [
+    { type: 1, growth: 1, weight: 70, color: '#7ed957', name: 'ant' },
+    { type: 2, growth: 2, weight: 25, color: '#ffb547', name: 'beetle' },
+    { type: 3, growth: 3, weight: 5,  color: '#ff5577', name: 'firefly' },
+  ];
+
+  function pickInsectKind() {
+    const total = INSECTS.reduce((s, k) => s + k.weight, 0);
+    let r = Math.random() * total;
+    for (const k of INSECTS) {
+      if ((r -= k.weight) < 0) return k;
+    }
+    return INSECTS[0];
+  }
+
+  function spawnInsect() {
+    // Find a free cell
+    const occupied = new Set(snake.map(s => s.x + ',' + s.y));
+    let x, y, key, tries = 0;
+    do {
+      x = Math.floor(Math.random() * COLS);
+      y = Math.floor(Math.random() * ROWS);
+      key = x + ',' + y;
+      tries++;
+    } while (occupied.has(key) && tries < 500);
+    const kind = pickInsectKind();
+    insect = { x, y, kind, born: performance.now() };
+  }
+
+  function tryTurn(want) {
+    // Reject 180° (direct reverse) and same-direction.
+    if (want.x === -dir.x && want.y === -dir.y) return;
+    if (want.x ===  dir.x && want.y ===  dir.y) return;
+    nextDir = want;
+  }
+
+  // Keyboard input — only allow 90° turns (reject reverse). Space toggles pause.
+  window.addEventListener('keydown', (e) => {
+    if (e.key === ' ' || e.code === 'Space') {
+      e.preventDefault();
+      unlockAudio();
+      togglePause();
+      return;
+    }
+    const map = {
+      ArrowUp:    { x: 0,  y: -1 },
+      ArrowDown:  { x: 0,  y:  1 },
+      ArrowLeft:  { x: -1, y:  0 },
+      ArrowRight: { x: 1,  y:  0 },
+    };
+    const want = map[e.key];
+    if (!want) return;
+    e.preventDefault();
+    unlockAudio();
+    tryTurn(want);
+  }, { passive: false });
+
+  // Touch input — swipe on the canvas to turn.
+  let touchX = 0, touchY = 0;
+  canvas.addEventListener('touchstart', (e) => {
+    if (e.touches.length === 0) return;
+    unlockAudio();
+    touchX = e.touches[0].clientX;
+    touchY = e.touches[0].clientY;
+    e.preventDefault();
+  }, { passive: false });
+  canvas.addEventListener('touchend', (e) => {
+    if (e.changedTouches.length === 0) return;
+    const dx = e.changedTouches[0].clientX - touchX;
+    const dy = e.changedTouches[0].clientY - touchY;
+    const minSwipe = 18;
+    if (Math.abs(dx) < minSwipe && Math.abs(dy) < minSwipe) return;
+    const want = Math.abs(dx) > Math.abs(dy)
+      ? { x: dx > 0 ? 1 : -1, y: 0 }
+      : { x: 0, y: dy > 0 ? 1 : -1 };
+    tryTurn(want);
+    e.preventDefault();
+  }, { passive: false });
+
+  function step() {
+    dir = nextDir;
+    const head = snake[0];
+    let nx = head.x + dir.x;
+    let ny = head.y + dir.y;
+    // Wrap
+    if (nx < 0) nx = COLS - 1;
+    if (nx >= COLS) nx = 0;
+    if (ny < 0) ny = ROWS - 1;
+    if (ny >= ROWS) ny = 0;
+
+    // Self collision (check against all body cells that will remain)
+    // The tail will move unless we are growing, but we keep the simple rule:
+    // hitting any current body cell ends the game.
+    for (let i = 0; i < snake.length; i++) {
+      if (snake[i].x === nx && snake[i].y === ny) {
+        alive = false;
+        flashUntil = performance.now() + 350;
+        return;
+      }
+    }
+
+    snake.unshift({ x: nx, y: ny });
+
+    // Existing bulges shift one segment toward the tail (a new head was just inserted at idx 0).
+    for (const tr of traveling) tr.idx += 1;
+
+    if (insect && nx === insect.x && ny === insect.y) {
+      // Insect enters the snake at the head — track it as a traveling bulge.
+      traveling.push({ kind: insect.kind, growth: insect.kind.growth, idx: 0 });
+      score += insect.kind.growth;
+      playGulp(insect.kind.growth);
+      spawnInsect();
+    }
+
+    // When a bulge reaches the tail, that's when the snake actually grows.
+    for (let i = traveling.length - 1; i >= 0; i--) {
+      if (traveling[i].idx >= snake.length - 1) {
+        growthLeft += traveling[i].growth;
+        traveling.splice(i, 1);
+      }
+    }
+
+    if (growthLeft > 0) {
+      growthLeft--;
+    } else {
+      snake.pop();
+    }
+
+    updateHud();
+  }
+
+  // Rendering — vector shapes only.
+  function drawGridGlow() {
+    ctx.save();
+    ctx.strokeStyle = 'rgba(255,255,255,0.03)';
+    ctx.lineWidth = 1;
+    for (let i = 1; i < COLS; i++) {
+      ctx.beginPath();
+      ctx.moveTo(i * CELL, 0);
+      ctx.lineTo(i * CELL, canvas.height);
+      ctx.stroke();
+    }
+    for (let i = 1; i < ROWS; i++) {
+      ctx.beginPath();
+      ctx.moveTo(0, i * CELL);
+      ctx.lineTo(canvas.width, i * CELL);
+      ctx.stroke();
+    }
+    ctx.restore();
+  }
+
+  function drawSnake() {
+    // Body as a rounded path between centers of cells.
+    if (snake.length === 0) return;
+    const r = CELL * 0.42;
+
+    // Background trail
+    ctx.save();
+    ctx.lineCap = 'round';
+    ctx.lineJoin = 'round';
+    ctx.lineWidth = CELL * 0.78;
+    ctx.strokeStyle = snakeColor.body;
+
+    // Draw segment-by-segment so the wrap-around doesn't draw long lines across the board.
+    for (let i = 0; i < snake.length - 1; i++) {
+      const a = snake[i];
+      const b = snake[i + 1];
+      const dx = Math.abs(a.x - b.x);
+      const dy = Math.abs(a.y - b.y);
+      if (dx > 1 || dy > 1) continue; // skip wrap segments
+      ctx.beginPath();
+      ctx.moveTo(a.x * CELL + CELL/2, a.y * CELL + CELL/2);
+      ctx.lineTo(b.x * CELL + CELL/2, b.y * CELL + CELL/2);
+      ctx.stroke();
+    }
+
+    // Inner highlight
+    ctx.lineWidth = CELL * 0.44;
+    ctx.strokeStyle = snakeColor.light;
+    for (let i = 0; i < snake.length - 1; i++) {
+      const a = snake[i];
+      const b = snake[i + 1];
+      const dx = Math.abs(a.x - b.x);
+      const dy = Math.abs(a.y - b.y);
+      if (dx > 1 || dy > 1) continue;
+      ctx.beginPath();
+      ctx.moveTo(a.x * CELL + CELL/2, a.y * CELL + CELL/2);
+      ctx.lineTo(b.x * CELL + CELL/2, b.y * CELL + CELL/2);
+      ctx.stroke();
+    }
+    ctx.restore();
+
+    // Digestion bulges — each traveling insect renders as a swollen body segment.
+    for (const tr of traveling) {
+      if (tr.idx < 1 || tr.idx >= snake.length) continue; // skip head (covered) and out-of-range
+      const seg = snake[tr.idx];
+      const px = seg.x * CELL + CELL/2;
+      const py = seg.y * CELL + CELL/2;
+
+      // Outer bulge in the snake's body colour
+      ctx.fillStyle = snakeColor.body;
+      ctx.beginPath();
+      ctx.arc(px, py, CELL * 0.50, 0, Math.PI*2);
+      ctx.fill();
+
+      // Inner highlight
+      ctx.fillStyle = snakeColor.light;
+      ctx.beginPath();
+      ctx.arc(px, py, CELL * 0.32, 0, Math.PI*2);
+      ctx.fill();
+
+      // Faint silhouette of the swallowed insect (colour hint of what's being digested)
+      const insectColor =
+        tr.kind.type === 1 ? '#d94b2b' :
+        tr.kind.type === 2 ? '#ff8a1f' : '#fff3a0';
+      ctx.save();
+      ctx.globalAlpha = 0.6;
+      ctx.fillStyle = insectColor;
+      ctx.beginPath();
+      ctx.arc(px, py, CELL * 0.18, 0, Math.PI*2);
+      ctx.fill();
+      ctx.restore();
+    }
+
+    // Head
+    const head = snake[0];
+    const hx = head.x * CELL + CELL/2;
+    const hy = head.y * CELL + CELL/2;
+    ctx.save();
+    ctx.translate(hx, hy);
+    const angle = Math.atan2(dir.y, dir.x);
+    ctx.rotate(angle);
+
+    // Head body
+    ctx.fillStyle = snakeColor.body;
+    ctx.beginPath();
+    ctx.ellipse(0, 0, CELL * 0.55, CELL * 0.45, 0, 0, Math.PI * 2);
+    ctx.fill();
+
+    // Eyes
+    ctx.fillStyle = '#fff';
+    ctx.beginPath(); ctx.arc(CELL*0.18, -CELL*0.18, CELL*0.10, 0, Math.PI*2); ctx.fill();
+    ctx.beginPath(); ctx.arc(CELL*0.18,  CELL*0.18, CELL*0.10, 0, Math.PI*2); ctx.fill();
+    ctx.fillStyle = '#0e1014';
+    ctx.beginPath(); ctx.arc(CELL*0.22, -CELL*0.18, CELL*0.05, 0, Math.PI*2); ctx.fill();
+    ctx.beginPath(); ctx.arc(CELL*0.22,  CELL*0.18, CELL*0.05, 0, Math.PI*2); ctx.fill();
+
+    // Tongue
+    ctx.strokeStyle = '#ff5577';
+    ctx.lineWidth = 2;
+    ctx.beginPath();
+    ctx.moveTo(CELL*0.45, 0);
+    ctx.lineTo(CELL*0.75, 0);
+    ctx.stroke();
+
+    ctx.restore();
+  }
+
+  function drawInsect() {
+    if (!insect) return;
+    const cx = insect.x * CELL + CELL/2;
+    const cy = insect.y * CELL + CELL/2;
+    const t = (performance.now() - insect.born) / 1000;
+    const wob = Math.sin(t * 6) * 1.5;
+
+    ctx.save();
+    ctx.translate(cx, cy + wob);
+    if (insect.kind.type === 1)      drawAnt(t);
+    else if (insect.kind.type === 2) drawBeetle(t);
+    else                             drawFirefly(t);
+    ctx.restore();
+  }
+
+  // Top-down ant: head + thorax + abdomen, six legs, two antennae.
+  function drawAnt(t) {
+    const body = '#d94b2b';   // bright fire-ant red so it pops against the dark board
+    const outline = '#5a1a08';
+    ctx.strokeStyle = outline;
+    ctx.lineWidth = 1.4;
+    ctx.lineCap = 'round';
+
+    // Six legs (three per side) from the thorax
+    for (let i = -1; i <= 1; i++) {
+      for (const sy of [-1, 1]) {
+        const x0 = i * CELL * 0.06;
+        ctx.beginPath();
+        ctx.moveTo(x0, 0);
+        ctx.lineTo(x0 + i * CELL * 0.05, sy * CELL * 0.18);
+        ctx.lineTo(x0 + i * CELL * 0.10, sy * CELL * 0.30);
+        ctx.stroke();
+      }
+    }
+
+    // Antennae from head
+    ctx.beginPath();
+    ctx.moveTo(CELL*0.28, -CELL*0.04);
+    ctx.lineTo(CELL*0.42, -CELL*0.18);
+    ctx.moveTo(CELL*0.28,  CELL*0.04);
+    ctx.lineTo(CELL*0.42,  CELL*0.18);
+    ctx.stroke();
+
+    // Three body segments
+    ctx.fillStyle = body;
+    // Abdomen (rear, biggest)
+    ctx.beginPath();
+    ctx.ellipse(-CELL*0.26, 0, CELL*0.20, CELL*0.16, 0, 0, Math.PI*2);
+    ctx.fill();
+    // Thorax (middle, smallest)
+    ctx.beginPath();
+    ctx.ellipse(0, 0, CELL*0.10, CELL*0.09, 0, 0, Math.PI*2);
+    ctx.fill();
+    // Head (front)
+    ctx.beginPath();
+    ctx.ellipse(CELL*0.22, 0, CELL*0.13, CELL*0.12, 0, 0, Math.PI*2);
+    ctx.fill();
+
+    // Tiny eye highlight
+    ctx.fillStyle = 'rgba(255,255,255,0.7)';
+    ctx.beginPath();
+    ctx.arc(CELL*0.27, -CELL*0.04, CELL*0.02, 0, Math.PI*2);
+    ctx.fill();
+  }
+
+  // Top-down beetle: rounded orange shell with elytra seam, spots, six legs.
+  function drawBeetle(t) {
+    const dark = '#3a1a02';
+    const shell = '#ff8a1f';
+    const shellHi = '#ffd47a';
+
+    ctx.strokeStyle = dark;
+    ctx.lineWidth = 1.4;
+    ctx.lineCap = 'round';
+
+    // Six legs (three per side)
+    for (let i = -1; i <= 1; i++) {
+      for (const sy of [-1, 1]) {
+        const x0 = i * CELL * 0.12;
+        ctx.beginPath();
+        ctx.moveTo(x0, sy * CELL * 0.16);
+        ctx.lineTo(x0 + i * CELL * 0.06, sy * CELL * 0.34);
+        ctx.stroke();
+      }
+    }
+
+    // Antennae
+    ctx.beginPath();
+    ctx.moveTo(CELL*0.24, -CELL*0.06);
+    ctx.lineTo(CELL*0.40, -CELL*0.22);
+    ctx.moveTo(CELL*0.24,  CELL*0.06);
+    ctx.lineTo(CELL*0.40,  CELL*0.22);
+    ctx.stroke();
+
+    // Head (small, in front)
+    ctx.fillStyle = dark;
+    ctx.beginPath();
+    ctx.ellipse(CELL*0.22, 0, CELL*0.10, CELL*0.13, 0, 0, Math.PI*2);
+    ctx.fill();
+
+    // Shell (elytra) — solid orange with a dark outline
+    ctx.fillStyle = shell;
+    ctx.strokeStyle = dark;
+    ctx.lineWidth = 1.6;
+    ctx.beginPath();
+    ctx.ellipse(-CELL*0.04, 0, CELL*0.36, CELL*0.30, 0, 0, Math.PI*2);
+    ctx.fill();
+    ctx.stroke();
+
+    // Highlight on the shell
+    ctx.fillStyle = shellHi;
+    ctx.beginPath();
+    ctx.ellipse(-CELL*0.10, -CELL*0.12, CELL*0.10, CELL*0.05, -0.4, 0, Math.PI*2);
+    ctx.fill();
+
+    // Elytra seam down the middle
+    ctx.strokeStyle = dark;
+    ctx.lineWidth = 1.8;
+    ctx.beginPath();
+    ctx.moveTo(CELL*0.20, 0);
+    ctx.lineTo(-CELL*0.38, 0);
+    ctx.stroke();
+
+    // Spots (ladybug-style)
+    ctx.fillStyle = dark;
+    const spots = [[-0.22, -0.12], [-0.14, 0.14], [0.02, -0.14], [0.08, 0.12]];
+    for (let s = 0; s < spots.length; s++) {
+      const sx = spots[s][0];
+      const sy = spots[s][1];
+      ctx.beginPath();
+      ctx.arc(sx * CELL, sy * CELL, CELL * 0.05, 0, Math.PI*2);
+      ctx.fill();
+    }
+  }
+
+  // Top-down firefly: dark slim body, fluttering wings, glowing yellow tail.
+  function drawFirefly(t) {
+    // Glow halo around the abdomen tip (rear)
+    const pulse = 0.7 + Math.sin(t * 7) * 0.3;
+    const glowR = CELL * (0.40 + pulse * 0.08);
+    const glow = ctx.createRadialGradient(-CELL*0.22, 0, 0, -CELL*0.22, 0, glowR);
+    glow.addColorStop(0,   `rgba(255, 245, 160, ${0.85 * pulse})`);
+    glow.addColorStop(0.4, `rgba(255, 210, 80,  ${0.45 * pulse})`);
+    glow.addColorStop(1,   'rgba(255, 180, 40, 0)');
+    ctx.fillStyle = glow;
+    ctx.beginPath();
+    ctx.arc(-CELL*0.22, 0, glowR, 0, Math.PI*2);
+    ctx.fill();
+
+    // Translucent fluttering wings
+    const flap = Math.sin(t * 30) * 0.35;
+    ctx.fillStyle = 'rgba(255, 255, 255, 0.22)';
+    ctx.strokeStyle = 'rgba(255, 255, 255, 0.35)';
+    ctx.lineWidth = 1;
+    for (const sy of [-1, 1]) {
+      ctx.beginPath();
+      ctx.ellipse(-CELL*0.02, sy * CELL * 0.13, CELL * 0.22, CELL * (0.10 + flap*0.04), sy * 0.35, 0, Math.PI*2);
+      ctx.fill();
+      ctx.stroke();
+    }
+
+    // Slim body — warm brown so it's visible against the dark board
+    ctx.fillStyle = '#7a4a1a';
+    ctx.strokeStyle = '#3a1f0a';
+    ctx.lineWidth = 1;
+    ctx.beginPath();
+    ctx.ellipse(0, 0, CELL * 0.24, CELL * 0.10, 0, 0, Math.PI*2);
+    ctx.fill();
+    ctx.stroke();
+
+    // Glowing abdomen tip on body
+    ctx.save();
+    ctx.shadowColor = '#fff3a0';
+    ctx.shadowBlur = 14 + pulse * 6;
+    ctx.fillStyle = '#fff3a0';
+    ctx.beginPath();
+    ctx.ellipse(-CELL*0.18, 0, CELL*0.08, CELL*0.07, 0, 0, Math.PI*2);
+    ctx.fill();
+    ctx.fillStyle = '#ffffff';
+    ctx.beginPath();
+    ctx.ellipse(-CELL*0.18, 0, CELL*0.04, CELL*0.035, 0, 0, Math.PI*2);
+    ctx.fill();
+    ctx.restore();
+
+    // Head
+    ctx.fillStyle = '#1a0e04';
+    ctx.beginPath();
+    ctx.ellipse(CELL*0.18, 0, CELL*0.07, CELL*0.06, 0, 0, Math.PI*2);
+    ctx.fill();
+
+    // Antennae
+    ctx.strokeStyle = '#1a0e04';
+    ctx.lineWidth = 1;
+    ctx.lineCap = 'round';
+    ctx.beginPath();
+    ctx.moveTo(CELL*0.22, -CELL*0.03);
+    ctx.lineTo(CELL*0.34, -CELL*0.13);
+    ctx.moveTo(CELL*0.22,  CELL*0.03);
+    ctx.lineTo(CELL*0.34,  CELL*0.13);
+    ctx.stroke();
+
+    // Six legs
+    for (let i = -1; i <= 1; i++) {
+      for (const sy of [-1, 1]) {
+        const x0 = i * CELL * 0.08;
+        ctx.beginPath();
+        ctx.moveTo(x0, sy * CELL * 0.05);
+        ctx.lineTo(x0 + i * CELL * 0.03, sy * CELL * 0.18);
+        ctx.stroke();
+      }
+    }
+  }
+
+  function drawGameOver() {
+    ctx.save();
+    ctx.fillStyle = 'rgba(0,0,0,0.55)';
+    ctx.fillRect(0, 0, canvas.width, canvas.height);
+    ctx.fillStyle = '#fff';
+    ctx.textAlign = 'center';
+    ctx.font = '600 28px -apple-system, BlinkMacSystemFont, sans-serif';
+    ctx.fillText('You bit yourself!', canvas.width/2, canvas.height/2 - 10);
+    ctx.font = '14px -apple-system, BlinkMacSystemFont, sans-serif';
+    ctx.fillStyle = '#bbb';
+    ctx.fillText('Restarting…', canvas.width/2, canvas.height/2 + 20);
+    ctx.restore();
+  }
+
+  function loop(now) {
+    if (!lastTick) lastTick = now;
+    if (alive && !paused && now - lastTick >= TICK_MS) {
+      step();
+      lastTick = now;
+    }
+
+    ctx.clearRect(0, 0, canvas.width, canvas.height);
+    drawGridGlow();
+    drawInsect();
+    drawSnake();
+
+    if (!alive) {
+      drawGameOver();
+      if (now > flashUntil + 600) {
+        reset();
+        lastTick = now;
+      }
+    } else if (paused) {
+      drawPaused();
+    }
+    requestAnimationFrame(loop);
+  }
+
+  function drawPaused() {
+    ctx.save();
+    ctx.fillStyle = 'rgba(0,0,0,0.45)';
+    ctx.fillRect(0, 0, canvas.width, canvas.height);
+    ctx.fillStyle = '#fff';
+    ctx.textAlign = 'center';
+    ctx.font = '600 32px -apple-system, BlinkMacSystemFont, sans-serif';
+    ctx.fillText('Paused', canvas.width/2, canvas.height/2 - 4);
+    ctx.font = '14px -apple-system, BlinkMacSystemFont, sans-serif';
+    ctx.fillStyle = '#bbb';
+    ctx.fillText('Tap Resume or press Space', canvas.width/2, canvas.height/2 + 24);
+    ctx.restore();
+  }
+
+  reset();
+  requestAnimationFrame(loop);
+})();
+</script>
+</body>
+</html>

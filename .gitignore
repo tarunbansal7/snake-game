@@ -1,0 +1,8 @@
+# Local editor / preview settings — machine-specific
+.claude/
+
+# Unrelated work that lives in the same folder
+PM learning by gstack/
+
+# macOS noise
+.DS_Store
